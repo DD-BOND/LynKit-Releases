@@ -1,0 +1,29 @@
+name: Publish signed Windows release
+on:
+  push:
+    branches: ['incoming/**']
+permissions:
+  contents: write
+concurrency:
+  group: lynkit-public-windows
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.deleted == false && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: publisher
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: incoming
+          persist-credentials: false
+      - name: Verify signature, publish approved assets and remove the delivery branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node publisher/.github/publish.mjs incoming/delivery

@@ -168,8 +168,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
           saved.tag === tag &&
             saved.message.trimEnd() === annotation &&
             saved.object.type === 'commit' &&
-            saved.object.sha !== info.revision &&
-            saved.object.sha !== payloadSha,
+            saved.object.sha === eventSha,
         );
       } else {
         // GitHub's generated source archives must contain only the distribution repository's main tree.

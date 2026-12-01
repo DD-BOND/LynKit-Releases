@@ -30,7 +30,8 @@ function readFile(directory, name, limit) {
 
 export function assemble(input, output, tag) {
   assert(lstatSync(input).isDirectory());
-  const info = JSON.parse(readFile(input, 'publication.json', 32 * 1024));
+  const publication = readFile(input, 'publication.json', 32 * 1024);
+  const info = JSON.parse(publication);
   assert(stable.test(info.version) && tag === 'v' + info.version && sha.test(info.revision));
   assert(typeof info.notes === 'string' && info.notes.length <= 20000);
   const signed = readFile(input, envelope, 4096);
@@ -53,6 +54,11 @@ export function assemble(input, output, tag) {
     'Invalid Windows update signature',
   );
   const manifest = JSON.parse(body);
+  assert.equal(
+    manifest.publicationSha256,
+    sha256(publication),
+    'Release notes differ from the signed delivery',
+  );
   assert(manifest.revision === info.revision && manifest.release.build.version === info.version);
   assert(manifest.release.protocol === 1 && manifest.release.fromGithub === true);
   const { bytes, sha256: expected } = manifest.archive;
@@ -84,12 +90,19 @@ export function assemble(input, output, tag) {
   writeFileSync(join(output, checksum), sum);
   return {
     ...info,
-    hashes: { [archive]: expected, [checksum]: sha256(sum), [envelope]: sha256(signed) },
+    hashes: {
+      [archive]: expected,
+      [checksum]: sha256(sum),
+      [envelope]: sha256(signed),
+    },
   };
 }
 
 const gh = (...args) =>
-  execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
+  execFileSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
 const api = (...args) => JSON.parse(gh('api', ...args));
 const fields = (data) =>
   Object.entries(data).flatMap(([name, value]) => ['-f', name + '=' + value]);
@@ -112,10 +125,14 @@ function compare(a, b) {
   return i < 0 ? 0 : left[i] > right[i] ? 1 : -1;
 }
 
-function publish(input, refName, eventSha, repo) {
+function publish(input, refName, eventSha, payloadSha, repo) {
   const match = /^incoming\/(v[\d.]+)\/\d+-\d+$/.exec(refName);
   assert(
-    match && sha.test(eventSha) && repo === 'DD-BOND/LynKit-Releases',
+    match &&
+      sha.test(eventSha) &&
+      sha.test(payloadSha) &&
+      eventSha !== payloadSha &&
+      repo === 'DD-BOND/LynKit-Releases',
     'Unexpected delivery identity',
   );
   const tag = match[1];
@@ -151,13 +168,12 @@ function publish(input, refName, eventSha, repo) {
           saved.tag === tag &&
             saved.message.trimEnd() === annotation &&
             saved.object.type === 'commit' &&
-            saved.object.sha !== info.revision &&
-            saved.object.sha !== eventSha,
+            saved.object.sha === eventSha,
         );
       } else {
         // GitHub's generated source archives must contain only the distribution repository's main tree.
-        const head = api(base + '/git/ref/heads/main').object.sha;
-        assert(head !== eventSha && head !== info.revision);
+        const head = eventSha;
+        assert(head !== payloadSha && head !== info.revision);
         const object = api(
           '--method',
           'POST',
@@ -230,12 +246,15 @@ function publish(input, refName, eventSha, repo) {
         '--latest=' + !newer,
       );
     }
-    const current = api(base + '/git/matching-refs/heads/' + refName).find(
-      (r) => r.ref === 'refs/heads/' + refName,
-    );
-    if (current) {
-      assert.equal(current.object.sha, eventSha, 'Delivery branch changed during publication');
-      gh('api', '--method', 'DELETE', base + '/git/refs/heads/' + refName);
+    for (const [ref, expected] of [
+      ['heads/' + refName, eventSha],
+      ['notes/lynkit/' + refName, payloadSha],
+    ]) {
+      const current = api(base + '/git/matching-refs/' + ref).find((r) => r.ref === 'refs/' + ref);
+      if (current) {
+        assert.equal(current.object.sha, expected, 'Delivery ref changed during publication');
+        gh('api', '--method', 'DELETE', base + '/git/refs/' + ref);
+      }
     }
     console.log('Published https://github.com/' + repo + '/releases/tag/' + tag);
   } finally {
@@ -248,6 +267,7 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
     process.argv[2],
     process.env.DELIVERY_REF,
     process.env.DELIVERY_SHA,
+    process.env.PAYLOAD_SHA,
     process.env.GITHUB_REPOSITORY,
   );
 }

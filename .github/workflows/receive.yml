@@ -1,11 +1,9 @@
 name: Receive signed Windows delivery
-on:
-  push:
-    branches: ['incoming/**']
+on: create
 permissions: {}
 jobs:
   receive:
-    if: github.event.deleted == false
+    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'incoming/')
     runs-on: ubuntu-24.04
     steps:
       - run: echo 'Delivery received.'

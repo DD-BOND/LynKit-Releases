@@ -11,7 +11,7 @@ jobs:
   publish:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.event == 'create' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'incoming/') &&
       github.event.repository.private == false
@@ -25,14 +25,23 @@ jobs:
           ref: ${{ github.sha }}
           path: publisher
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          path: incoming
-          persist-credentials: false
+      - name: Read signed files from the delivery ref
+        id: files
+        env:
+          DELIVERY_REF: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DELIVERY_REF" =~ ^incoming/v[0-9]+\.[0-9]+\.[0-9]+/[0-9]+-[0-9]+$ ]]
+          git init --quiet incoming
+          git -C incoming fetch --no-tags --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" "refs/notes/lynkit/$DELIVERY_REF"
+          [[ "$(git -C incoming rev-parse FETCH_HEAD^)" == "$TRIGGER_SHA" ]]
+          git -C incoming checkout FETCH_HEAD -- delivery
+          echo "sha=$(git -C incoming rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
       - name: Verify signature, publish approved assets and remove the delivery branch
         env:
           GH_TOKEN: ${{ github.token }}
           DELIVERY_REF: ${{ github.event.workflow_run.head_branch }}
           DELIVERY_SHA: ${{ github.event.workflow_run.head_sha }}
+          PAYLOAD_SHA: ${{ steps.files.outputs.sha }}
         run: node publisher/.github/publish.mjs incoming/delivery

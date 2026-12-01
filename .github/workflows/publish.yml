@@ -1,29 +1,38 @@
 name: Publish signed Windows release
 on:
-  push:
-    branches: ['incoming/**']
-permissions:
-  contents: write
+  workflow_run:
+    workflows: ['Receive signed Windows delivery']
+    types: [completed]
+permissions: {}
 concurrency:
   group: lynkit-public-windows
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event.deleted == false && github.event.repository.private == false
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'incoming/') &&
+      github.event.repository.private == false
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: publisher
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha }}
           path: incoming
           persist-credentials: false
       - name: Verify signature, publish approved assets and remove the delivery branch
         env:
           GH_TOKEN: ${{ github.token }}
+          DELIVERY_REF: ${{ github.event.workflow_run.head_branch }}
+          DELIVERY_SHA: ${{ github.event.workflow_run.head_sha }}
         run: node publisher/.github/publish.mjs incoming/delivery

@@ -246,8 +246,8 @@ function publish(input, refName, eventSha, repo) {
 if (process.argv[1] && import.meta.filename === process.argv[1]) {
   publish(
     process.argv[2],
-    process.env.GITHUB_REF_NAME,
-    process.env.GITHUB_SHA,
+    process.env.DELIVERY_REF,
+    process.env.DELIVERY_SHA,
     process.env.GITHUB_REPOSITORY,
   );
 }

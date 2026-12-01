@@ -1,0 +1,11 @@
+name: Receive signed Windows delivery
+on:
+  push:
+    branches: ['incoming/**']
+permissions: {}
+jobs:
+  receive:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Delivery received.'

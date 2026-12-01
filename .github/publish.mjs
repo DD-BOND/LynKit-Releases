@@ -94,6 +94,17 @@ const api = (...args) => JSON.parse(gh('api', ...args));
 const fields = (data) =>
   Object.entries(data).flatMap(([name, value]) => ['-f', name + '=' + value]);
 
+function listReleases(base) {
+  const lines = gh(
+    'api',
+    '--paginate',
+    base + '/releases?per_page=100',
+    '--jq',
+    '.[] | {id,tag_name,draft,prerelease,body:(.body // ""),author:.author.login} | @json',
+  );
+  return lines ? lines.split('\n').map((line) => JSON.parse(line)) : [];
+}
+
 function compare(a, b) {
   const left = a.split('.').map(BigInt);
   const right = b.split('.').map(BigInt);
@@ -113,13 +124,7 @@ function publish(input, refName, eventSha, repo) {
   try {
     const info = assemble(input, dir, tag);
     const marker = '<!-- lynkit-release ' + info.revision + ' -->';
-    const releases = api(
-      '--paginate',
-      '--slurp',
-      base + '/releases?per_page=100',
-      '--jq',
-      'map(.[] | {id,tag_name,draft,prerelease,body:(.body // ""),author:.author.login})',
-    );
+    const releases = listReleases(base);
     const existing = releases.find((r) => r.tag_name === tag);
     if (existing)
       assert(
@@ -202,13 +207,9 @@ function publish(input, refName, eventSha, repo) {
         repo,
         '--clobber',
       );
-      const [release] = api(
-        '--paginate',
-        '--slurp',
-        base + '/releases?per_page=100',
-        '--jq',
-        'map(.[] | select(.tag_name == "' + tag + '") | {assets,draft})',
-      );
+      const draft = existing || listReleases(base).find((r) => r.tag_name === tag);
+      assert(draft?.draft, 'Missing release draft');
+      const release = api(base + '/releases/' + draft.id);
       assert(release?.draft && release.assets.length === 3, 'Unapproved release attachments');
       for (const asset of release.assets) {
         assert(

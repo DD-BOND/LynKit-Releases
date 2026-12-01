@@ -30,7 +30,8 @@ function readFile(directory, name, limit) {
 
 export function assemble(input, output, tag) {
   assert(lstatSync(input).isDirectory());
-  const info = JSON.parse(readFile(input, 'publication.json', 32 * 1024));
+  const publication = readFile(input, 'publication.json', 32 * 1024);
+  const info = JSON.parse(publication);
   assert(stable.test(info.version) && tag === 'v' + info.version && sha.test(info.revision));
   assert(typeof info.notes === 'string' && info.notes.length <= 20000);
   const signed = readFile(input, envelope, 4096);
@@ -53,6 +54,11 @@ export function assemble(input, output, tag) {
     'Invalid Windows update signature',
   );
   const manifest = JSON.parse(body);
+  assert.equal(
+    manifest.publicationSha256,
+    sha256(publication),
+    'Release notes differ from the signed delivery',
+  );
   assert(manifest.revision === info.revision && manifest.release.build.version === info.version);
   assert(manifest.release.protocol === 1 && manifest.release.fromGithub === true);
   const { bytes, sha256: expected } = manifest.archive;

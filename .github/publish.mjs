@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import {
+  appendFileSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const archive = 'LynKit-windows-x64.zip';
+const checksum = archive + '.sha256';
+const envelope = 'LynKit-windows-x64.json';
+const chunkSize = 48 * 1024 * 1024;
+const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const sha = /^[0-9a-f]{40}$/;
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+function readFile(directory, name, limit) {
+  const path = join(directory, name);
+  const stat = lstatSync(path);
+  assert(stat.isFile() && stat.size > 0 && stat.size <= limit, 'Unexpected file: ' + name);
+  return readFileSync(path);
+}
+
+export function assemble(input, output, tag) {
+  assert(lstatSync(input).isDirectory());
+  const info = JSON.parse(readFile(input, 'publication.json', 32 * 1024));
+  assert(stable.test(info.version) && tag === 'v' + info.version && sha.test(info.revision));
+  assert(typeof info.notes === 'string' && info.notes.length <= 20000);
+  const signed = readFile(input, envelope, 4096);
+  const packet = JSON.parse(signed);
+  const body = Buffer.from(packet.manifest, 'base64');
+  const rawKey = readFileSync(
+    new URL('./windows-update-public-key.txt', import.meta.url),
+    'utf8',
+  ).trim();
+  const key = createPublicKey({
+    format: 'jwk',
+    key: {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: Buffer.from(rawKey, 'base64').toString('base64url'),
+    },
+  });
+  assert(
+    verify(null, body, key, Buffer.from(packet.signature, 'base64')),
+    'Invalid Windows update signature',
+  );
+  const manifest = JSON.parse(body);
+  assert(manifest.revision === info.revision && manifest.release.build.version === info.version);
+  assert(manifest.release.protocol === 1 && manifest.release.fromGithub === true);
+  const { bytes, sha256: expected } = manifest.archive;
+  assert(
+    Number.isSafeInteger(bytes) &&
+      bytes > 0 &&
+      bytes <= 200 * 1024 * 1024 &&
+      /^[0-9a-f]{64}$/.test(expected),
+  );
+  const sum = readFile(input, checksum, 200);
+  assert.equal(sum.toString('ascii').trimEnd(), expected + '  ' + archive);
+  const chunks = Array.from(
+    { length: Math.ceil(bytes / chunkSize) },
+    (_, i) => 'archive-' + String(i).padStart(2, '0'),
+  );
+  assert.deepEqual(
+    readdirSync(input).sort(),
+    ['publication.json', envelope, checksum, ...chunks].sort(),
+  );
+  const digest = createHash('sha256');
+  for (const [i, name] of chunks.entries()) {
+    const chunk = readFile(input, name, chunkSize);
+    assert.equal(chunk.length, Math.min(chunkSize, bytes - i * chunkSize));
+    digest.update(chunk);
+    appendFileSync(join(output, archive), chunk);
+  }
+  assert.equal(digest.digest('hex'), expected, 'Archive differs from the signed manifest');
+  writeFileSync(join(output, envelope), signed);
+  writeFileSync(join(output, checksum), sum);
+  return {
+    ...info,
+    hashes: { [archive]: expected, [checksum]: sha256(sum), [envelope]: sha256(signed) },
+  };
+}
+
+const gh = (...args) =>
+  execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
+const api = (...args) => JSON.parse(gh('api', ...args));
+const fields = (data) =>
+  Object.entries(data).flatMap(([name, value]) => ['-f', name + '=' + value]);
+
+function compare(a, b) {
+  const left = a.split('.').map(BigInt);
+  const right = b.split('.').map(BigInt);
+  const i = left.findIndex((part, i) => part !== right[i]);
+  return i < 0 ? 0 : left[i] > right[i] ? 1 : -1;
+}
+
+function publish(input, refName, eventSha, repo) {
+  const match = /^incoming\/(v[\d.]+)\/\d+-\d+$/.exec(refName);
+  assert(
+    match && sha.test(eventSha) && repo === 'DD-BOND/LynKit-Releases',
+    'Unexpected delivery identity',
+  );
+  const tag = match[1];
+  const base = 'repos/' + repo;
+  const dir = mkdtempSync(join(tmpdir(), 'lynkit-public-'));
+  try {
+    const info = assemble(input, dir, tag);
+    const marker = '<!-- lynkit-release ' + info.revision + ' -->';
+    const releases = api(
+      '--paginate',
+      '--slurp',
+      base + '/releases?per_page=100',
+      '--jq',
+      'map(.[] | {id,tag_name,draft,prerelease,body:(.body // ""),author:.author.login})',
+    );
+    const existing = releases.find((r) => r.tag_name === tag);
+    if (existing)
+      assert(
+        existing.body.includes(marker) && existing.author === 'github-actions[bot]',
+        'Version belongs to another release',
+      );
+    if (!existing || existing.draft) {
+      const newer = releases.some(
+        (r) =>
+          !r.draft &&
+          !r.prerelease &&
+          r.tag_name.startsWith('v') &&
+          stable.test(r.tag_name.slice(1)) &&
+          compare(r.tag_name.slice(1), info.version) > 0,
+      );
+      const annotation = 'LynKit ' + info.version + ' (' + info.revision + ')';
+      const ref = api(base + '/git/matching-refs/tags/' + tag).find(
+        (r) => r.ref === 'refs/tags/' + tag,
+      );
+      if (ref) {
+        assert.equal(ref.object.type, 'tag', 'Unrecognized public tag');
+        const saved = api(base + '/git/tags/' + ref.object.sha);
+        assert(
+          saved.tag === tag &&
+            saved.message.trimEnd() === annotation &&
+            saved.object.type === 'commit' &&
+            saved.object.sha !== info.revision &&
+            saved.object.sha !== eventSha,
+        );
+      } else {
+        // GitHub's generated source archives must contain only the distribution repository's main tree.
+        const head = api(base + '/git/ref/heads/main').object.sha;
+        assert(head !== eventSha && head !== info.revision);
+        const object = api(
+          '--method',
+          'POST',
+          base + '/git/tags',
+          ...fields({
+            tag,
+            message: annotation,
+            object: head,
+            type: 'commit',
+            'tagger[name]': 'github-actions[bot]',
+            'tagger[email]': '41898282+github-actions[bot]@users.noreply.github.com',
+          }),
+        );
+        api(
+          '--method',
+          'POST',
+          base + '/git/refs',
+          ...fields({ ref: 'refs/tags/' + tag, sha: object.sha }),
+        );
+      }
+      if (!existing) {
+        const notes = join(dir, 'notes.md');
+        writeFileSync(
+          notes,
+          info.notes + '\n\nWindows x64 便携包附带 SHA-256 和签名更新清单。\n\n' + marker + '\n',
+        );
+        gh(
+          'release',
+          'create',
+          tag,
+          '--repo',
+          repo,
+          '--verify-tag',
+          '--draft',
+          '--title',
+          'LynKit ' + info.version,
+          '--notes-file',
+          notes,
+        );
+      }
+      gh(
+        'release',
+        'upload',
+        tag,
+        ...Object.keys(info.hashes).map((name) => join(dir, name)),
+        '--repo',
+        repo,
+        '--clobber',
+      );
+      const [release] = api(
+        '--paginate',
+        '--slurp',
+        base + '/releases?per_page=100',
+        '--jq',
+        'map(.[] | select(.tag_name == "' + tag + '") | {assets,draft})',
+      );
+      assert(release?.draft && release.assets.length === 3, 'Unapproved release attachments');
+      for (const asset of release.assets) {
+        assert(
+          Object.hasOwn(info.hashes, asset.name) &&
+            asset.state.toLowerCase() === 'uploaded' &&
+            asset.digest === 'sha256:' + info.hashes[asset.name],
+          'Unverified release attachment: ' + asset.name,
+        );
+      }
+      gh(
+        'release',
+        'edit',
+        tag,
+        '--repo',
+        repo,
+        '--verify-tag',
+        '--draft=false',
+        '--latest=' + !newer,
+      );
+    }
+    const current = api(base + '/git/matching-refs/heads/' + refName).find(
+      (r) => r.ref === 'refs/heads/' + refName,
+    );
+    if (current) {
+      assert.equal(current.object.sha, eventSha, 'Delivery branch changed during publication');
+      gh('api', '--method', 'DELETE', base + '/git/refs/heads/' + refName);
+    }
+    console.log('Published https://github.com/' + repo + '/releases/tag/' + tag);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.filename === process.argv[1]) {
+  publish(
+    process.argv[2],
+    process.env.GITHUB_REF_NAME,
+    process.env.GITHUB_SHA,
+    process.env.GITHUB_REPOSITORY,
+  );
+}

@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const archive = 'LynKit-windows-x64.zip';
 const checksum = archive + '.sha256';
@@ -148,15 +149,15 @@ function publish(input, refName, eventSha, payloadSha, repo) {
         existing.body.includes(marker) && existing.author === 'github-actions[bot]',
         'Version belongs to another release',
       );
+    const newer = releases.some(
+      (r) =>
+        !r.draft &&
+        !r.prerelease &&
+        r.tag_name.startsWith('v') &&
+        stable.test(r.tag_name.slice(1)) &&
+        compare(r.tag_name.slice(1), info.version) > 0,
+    );
     if (!existing || existing.draft) {
-      const newer = releases.some(
-        (r) =>
-          !r.draft &&
-          !r.prerelease &&
-          r.tag_name.startsWith('v') &&
-          stable.test(r.tag_name.slice(1)) &&
-          compare(r.tag_name.slice(1), info.version) > 0,
-      );
       const annotation = 'LynKit ' + info.version + ' (' + info.revision + ')';
       const ref = api(base + '/git/matching-refs/tags/' + tag).find(
         (r) => r.ref === 'refs/tags/' + tag,
@@ -245,6 +246,10 @@ function publish(input, refName, eventSha, payloadSha, repo) {
         '--draft=false',
         '--latest=' + !newer,
       );
+    }
+    if (!newer) {
+      const policy = fileURLToPath(new URL('./release-retention.mjs', import.meta.url));
+      execFileSync(process.execPath, [policy, '--apply', tag], { stdio: 'inherit' });
     }
     for (const [ref, expected] of [
       ['heads/' + refName, eventSha],

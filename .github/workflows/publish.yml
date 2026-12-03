@@ -1,16 +1,16 @@
-name: 发行 · 发布公开版本
+name: 发行 · 发布 Windows 公开版
 on:
   push:
     branches: [main]
   workflow_dispatch:
   workflow_run:
     # Older delivery refs can still use the previous receipt name.
-    workflows: ['发行 · 接收签名包', 'Receive signed Windows delivery']
+    workflows: ['发行 · 接收 Windows 签名包', '发行 · 接收签名包', 'Receive signed Windows delivery']
     types: [completed]
 permissions: {}
 jobs:
   attest:
-    name: 登记受保护的发布程序
+    name: Linux · 登记受保护的发布程序
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' && github.repository == 'DD-BOND/LynKit-Releases'
@@ -23,7 +23,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=lynkit/protected-publisher --silent
   publish:
-    name: 验签并发布附件
+    name: Linux · 验签并发布 Windows 附件
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&

@@ -1,20 +1,39 @@
-name: Publish signed Windows release
+name: 发行 · 发布公开版本
 on:
+  push:
+    branches: [main]
+  workflow_dispatch:
   workflow_run:
-    workflows: ['Receive signed Windows delivery']
+    # Older delivery refs can still use the previous receipt name.
+    workflows: ['发行 · 接收签名包', 'Receive signed Windows delivery']
     types: [completed]
 permissions: {}
-concurrency:
-  group: lynkit-public-windows
-  cancel-in-progress: false
 jobs:
-  publish:
+  attest:
+    name: 登记受保护的发布程序
     if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && github.repository == 'DD-BOND/LynKit-Releases'
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    steps:
+      - name: Mark the reviewed publisher revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=lynkit/protected-publisher --silent
+  publish:
+    name: 验签并发布附件
+    if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'create' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'incoming/') &&
       github.event.repository.private == false
+    concurrency:
+      group: lynkit-public-windows
+      cancel-in-progress: false
     permissions:
       contents: write
     runs-on: ubuntu-24.04

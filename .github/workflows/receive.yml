@@ -1,4 +1,4 @@
-name: Receive signed Windows delivery
+name: 发行 · 接收签名包
 on: create
 permissions: {}
 jobs:

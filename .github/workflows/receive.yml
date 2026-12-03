@@ -1,8 +1,9 @@
-name: 发行 · 接收签名包
+name: 发行 · 接收 Windows 签名包
 on: create
 permissions: {}
 jobs:
   receive:
+    name: Linux · 接收 Windows 签名包
     if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'incoming/')
     runs-on: ubuntu-24.04
     steps:

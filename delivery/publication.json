@@ -1,0 +1,1 @@
+{"version":"1.6.29","revision":"9230cd4bcc6c9c249a93b25e3754e57c383b0974","notes":"### 更新内容\n- 自动同步全天候ETF分红拆并股核验闭环\n\n- 本版复用已验证的 Windows 外壳 v1.6.18 并预置 v1.6.29 界面包（旧客户端自动热更界面，无需重下外壳）\n- 线上网页：https://lynkit.dd-bond.com\n- 使用说明见压缩包内 `LynKit-Guide.md`"}

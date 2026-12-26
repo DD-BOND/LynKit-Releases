@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Both slugs refer to one repository. A new project reusing the old name is not a publisher.
+export function isDistributionRepository(repo, id) {
+  return (
+    id === '1479001346' &&
+    (repo === 'DD-BOND/LynKit-Releases' || repo === 'DD-BOND/NashQuant-Releases')
+  );
+}
+
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function retentionPlan(releases) {
@@ -66,7 +74,11 @@ export async function pruneReleases(request, apply, expectedLatest) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, tag] = process.argv.slice(2);
   const repo = process.env.GITHUB_REPOSITORY;
-  assert(['DD-BOND/LynKit', 'DD-BOND/LynKit-Releases'].includes(repo));
+  const id = process.env.GITHUB_REPOSITORY_ID;
+  assert(
+    isDistributionRepository(repo, id) ||
+      ['DD-BOND/LynKit', 'DD-BOND/NashQuant'].includes(repo),
+  );
   assert(mode === '--plan' || (mode === '--apply' && stable.test(tag)));
   const request = async (path, method = 'GET') => {
     const response = await fetch('https://api.github.com/repos/' + repo + '/' + path, {

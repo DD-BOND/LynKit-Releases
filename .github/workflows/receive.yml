@@ -1,4 +1,4 @@
-name: 发行 · 接收 Windows 签名包
+name: 发行 · 接收 NashQuant Windows 签名包
 on: create
 permissions: {}
 jobs:

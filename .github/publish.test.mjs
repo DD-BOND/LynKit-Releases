@@ -23,7 +23,7 @@ test('only the original public repository can publish under either name', () => 
   assert(!isDistributionRepository('another/NashQuant-Releases', '1479001346'));
 });
 
-test('only signed opt-in adds an identical Windows package with its own checksum filename', async (t) => {
+test('accepts legacy, alias and separately signed packages for exactly one build', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'publisher-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const file of ['publish.mjs', 'release-retention.mjs']) {
@@ -44,24 +44,27 @@ test('only signed opt-in adds an identical Windows package with its own checksum
   const version = '1.7.7';
   const publication = (windowsAssetAlias) =>
     JSON.stringify({ version, revision, notes: '', windowsAssetAlias });
-  const deliver = (alias) => {
-    const info = publication(alias);
-    write('publication.json', info);
+  const send = (name, info, data, build = { version }) => {
     const body = Buffer.from(
       JSON.stringify({
         revision,
         publicationSha256: sha(info),
-        release: { protocol: 1, fromGithub: true, build: { version } },
-        archive: { bytes: zip.length, sha256: sha(zip) },
+        release: { protocol: 1, fromGithub: true, build },
+        archive: { bytes: data.length, sha256: sha(data) },
       }),
     );
     write(
-      'LynKit-windows-x64.json',
+      name + '-windows-x64.json',
       JSON.stringify({
         manifest: body.toString('base64'),
         signature: sign(null, body, privateKey).toString('base64'),
       }),
     );
+  };
+  const deliver = (alias) => {
+    const info = publication(alias);
+    write('publication.json', info);
+    send('LynKit', info, zip);
   };
   const output = () => mkdtempSync(join(root, 'output-'));
   for (const alias of [undefined, 'NashQuant']) {
@@ -90,4 +93,34 @@ test('only signed opt-in adds an identical Windows package with its own checksum
   assert.throws(() => assemble(input, output(), 'v' + version), /differ from the signed delivery/);
   deliver('../other');
   assert.throws(() => assemble(input, output(), 'v' + version), /Unapproved Windows asset alias/);
+
+  const branded = Buffer.from('new package');
+  const info = JSON.stringify({
+    version,
+    revision,
+    notes: '',
+    windowsAssetAlias: 'NashQuant',
+    brandedArchive: { bytes: branded.length, sha256: sha(branded) },
+  });
+  write('publication.json', info);
+  send('LynKit', info, zip);
+  assert.throws(() => assemble(input, output(), 'v' + version), /NashQuant-windows-x64.json/);
+  send('NashQuant', info, branded);
+  write('nashquant-00', branded);
+  write('NashQuant-windows-x64.zip.sha256', sha(branded) + '  NashQuant-windows-x64.zip\n');
+  const dir = output();
+  const { hashes } = assemble(input, dir, 'v' + version);
+  assert.equal(Object.keys(hashes).length, 6);
+  assert.deepEqual(readFileSync(join(dir, 'LynKit-windows-x64.zip')), zip);
+  assert.deepEqual(readFileSync(join(dir, 'NashQuant-windows-x64.zip')), branded);
+  for (const [file, digest] of Object.entries(hashes)) {
+    assert.equal(sha(readFileSync(join(dir, file))), digest);
+  }
+  write('nashquant-00', Buffer.alloc(branded.length));
+  assert.throws(() => assemble(input, output(), 'v' + version), /Archive differs/);
+  write('nashquant-00', branded);
+  send('NashQuant', info, branded, { version, buildId: 'different' });
+  assert.throws(() => assemble(input, output(), 'v' + version), /Mismatched Windows builds/);
+  write('NashQuant-windows-x64.json', readFileSync(join(input, 'LynKit-windows-x64.json')));
+  assert.throws(() => assemble(input, output(), 'v' + version));
 });

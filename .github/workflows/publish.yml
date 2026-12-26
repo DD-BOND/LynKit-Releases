@@ -35,7 +35,7 @@ jobs:
       startsWith(github.event.workflow_run.head_branch, 'incoming/') &&
       github.event.repository.private == false
     concurrency:
-      group: lynkit-public-windows
+      group: nashquant-public-windows
       cancel-in-progress: false
     permissions:
       contents: write
@@ -56,7 +56,16 @@ jobs:
           set -euo pipefail
           [[ "$DELIVERY_REF" =~ ^incoming/v[0-9]+\.[0-9]+\.[0-9]+/[0-9]+-[0-9]+$ ]]
           git init --quiet incoming
-          git -C incoming fetch --no-tags --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" "refs/notes/lynkit/$DELIVERY_REF"
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          namespace=nashquant
+          if git ls-remote --exit-code --refs "$url" "refs/notes/nashquant/$DELIVERY_REF" >/dev/null; then
+            :
+          else
+            [[ $? == 2 ]] || exit 1
+            namespace=lynkit
+          fi
+          git -C incoming fetch --no-tags --depth=2 "$url" "refs/notes/$namespace/$DELIVERY_REF"
+          echo "namespace=$namespace" >> "$GITHUB_OUTPUT"
           [[ "$(git -C incoming rev-parse FETCH_HEAD^)" == "$TRIGGER_SHA" ]]
           git -C incoming checkout FETCH_HEAD -- delivery
           echo "sha=$(git -C incoming rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
@@ -65,5 +74,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DELIVERY_REF: ${{ github.event.workflow_run.head_branch }}
           DELIVERY_SHA: ${{ github.event.workflow_run.head_sha }}
+          DELIVERY_NAMESPACE: ${{ steps.files.outputs.namespace }}
           PAYLOAD_SHA: ${{ steps.files.outputs.sha }}
         run: node publisher/.github/publish.mjs incoming/delivery

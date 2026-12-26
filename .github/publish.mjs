@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
   appendFileSync,
+  copyFileSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDistributionRepository } from './release-retention.mjs';
 
 const archive = 'LynKit-windows-x64.zip';
 const checksum = archive + '.sha256';
@@ -89,14 +91,25 @@ export function assemble(input, output, tag) {
   assert.equal(digest.digest('hex'), expected, 'Archive differs from the signed manifest');
   writeFileSync(join(output, envelope), signed);
   writeFileSync(join(output, checksum), sum);
-  return {
-    ...info,
-    hashes: {
-      [archive]: expected,
-      [checksum]: sha256(sum),
-      [envelope]: sha256(signed),
-    },
+  const hashes = {
+    [archive]: expected,
+    [checksum]: sha256(sum),
+    [envelope]: sha256(signed),
   };
+  // Only signed publication metadata can opt in. Never take a file path from delivery input.
+  if (info.windowsAssetAlias !== undefined) {
+    assert.equal(info.windowsAssetAlias, 'NashQuant', 'Unapproved Windows asset alias');
+    const branded = 'NashQuant-windows-x64.zip';
+    const brandedEnvelope = 'NashQuant-windows-x64.json';
+    const brandedSum = Buffer.from(expected + '  ' + branded + '\n');
+    copyFileSync(join(output, archive), join(output, branded));
+    writeFileSync(join(output, brandedEnvelope), signed);
+    writeFileSync(join(output, branded + '.sha256'), brandedSum);
+    hashes[branded] = expected;
+    hashes[brandedEnvelope] = sha256(signed);
+    hashes[branded + '.sha256'] = sha256(brandedSum);
+  }
+  return { ...info, hashes };
 }
 
 const gh = (...args) =>
@@ -133,7 +146,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
       sha.test(eventSha) &&
       sha.test(payloadSha) &&
       eventSha !== payloadSha &&
-      repo === 'DD-BOND/LynKit-Releases',
+      isDistributionRepository(repo, process.env.GITHUB_REPOSITORY_ID),
     'Unexpected delivery identity',
   );
   const tag = match[1];
@@ -158,7 +171,8 @@ function publish(input, refName, eventSha, payloadSha, repo) {
         compare(r.tag_name.slice(1), info.version) > 0,
     );
     if (!existing || existing.draft) {
-      const annotation = 'LynKit ' + info.version + ' (' + info.revision + ')';
+      const product = repo === 'DD-BOND/NashQuant-Releases' ? 'NashQuant' : 'LynKit';
+      const annotation = (name) => name + ' ' + info.version + ' (' + info.revision + ')';
       const ref = api(base + '/git/matching-refs/tags/' + tag).find(
         (r) => r.ref === 'refs/tags/' + tag,
       );
@@ -167,7 +181,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
         const saved = api(base + '/git/tags/' + ref.object.sha);
         assert(
           saved.tag === tag &&
-            saved.message.trimEnd() === annotation &&
+            ['LynKit', 'NashQuant'].some((name) => saved.message.trimEnd() === annotation(name)) &&
             saved.object.type === 'commit' &&
             saved.object.sha === eventSha,
         );
@@ -181,7 +195,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
           base + '/git/tags',
           ...fields({
             tag,
-            message: annotation,
+            message: annotation(product),
             object: head,
             type: 'commit',
             'tagger[name]': 'github-actions[bot]',
@@ -210,7 +224,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
           '--verify-tag',
           '--draft',
           '--title',
-          'LynKit ' + info.version,
+          product + ' ' + info.version,
           '--notes-file',
           notes,
         );
@@ -227,7 +241,12 @@ function publish(input, refName, eventSha, payloadSha, repo) {
       const draft = existing || listReleases(base).find((r) => r.tag_name === tag);
       assert(draft?.draft, 'Missing release draft');
       const release = api(base + '/releases/' + draft.id);
-      assert(release?.draft && release.assets.length === 3, 'Unapproved release attachments');
+      assert(release?.draft, 'Expected a release draft');
+      assert.deepEqual(
+        release.assets.map((asset) => asset.name).sort(),
+        Object.keys(info.hashes).sort(),
+        'Unapproved release attachments',
+      );
       for (const asset of release.assets) {
         assert(
           Object.hasOwn(info.hashes, asset.name) &&

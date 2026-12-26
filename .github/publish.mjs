@@ -17,7 +17,6 @@ import { fileURLToPath } from 'node:url';
 import { isDistributionRepository } from './release-retention.mjs';
 
 const archive = 'LynKit-windows-x64.zip';
-const checksum = archive + '.sha256';
 const envelope = 'LynKit-windows-x64.json';
 const chunkSize = 48 * 1024 * 1024;
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -37,9 +36,6 @@ export function assemble(input, output, tag) {
   const info = JSON.parse(publication);
   assert(stable.test(info.version) && tag === 'v' + info.version && sha.test(info.revision));
   assert(typeof info.notes === 'string' && info.notes.length <= 20000);
-  const signed = readFile(input, envelope, 4096);
-  const packet = JSON.parse(signed);
-  const body = Buffer.from(packet.manifest, 'base64');
   const rawKey = readFileSync(
     new URL('./windows-update-public-key.txt', import.meta.url),
     'utf8',
@@ -52,63 +48,75 @@ export function assemble(input, output, tag) {
       x: Buffer.from(rawKey, 'base64').toString('base64url'),
     },
   });
-  assert(
-    verify(null, body, key, Buffer.from(packet.signature, 'base64')),
-    'Invalid Windows update signature',
-  );
-  const manifest = JSON.parse(body);
-  assert.equal(
-    manifest.publicationSha256,
-    sha256(publication),
-    'Release notes differ from the signed delivery',
-  );
-  assert(manifest.revision === info.revision && manifest.release.build.version === info.version);
-  assert(manifest.release.protocol === 1 && manifest.release.fromGithub === true);
-  const { bytes, sha256: expected } = manifest.archive;
-  assert(
-    Number.isSafeInteger(bytes) &&
-      bytes > 0 &&
-      bytes <= 200 * 1024 * 1024 &&
-      /^[0-9a-f]{64}$/.test(expected),
-  );
-  const sum = readFile(input, checksum, 200);
-  assert.equal(sum.toString('ascii').trimEnd(), expected + '  ' + archive);
-  const chunks = Array.from(
-    { length: Math.ceil(bytes / chunkSize) },
-    (_, i) => 'archive-' + String(i).padStart(2, '0'),
-  );
-  assert.deepEqual(
-    readdirSync(input).sort(),
-    ['publication.json', envelope, checksum, ...chunks].sort(),
-  );
-  const digest = createHash('sha256');
-  for (const [i, name] of chunks.entries()) {
-    const chunk = readFile(input, name, chunkSize);
-    assert.equal(chunk.length, Math.min(chunkSize, bytes - i * chunkSize));
-    digest.update(chunk);
-    appendFileSync(join(output, archive), chunk);
+  const expectedFiles = ['publication.json'];
+  const hashes = {};
+  function unpack(name, manifestName, prefix) {
+    const signed = readFile(input, manifestName, 4096);
+    const packet = JSON.parse(signed);
+    const body = Buffer.from(packet.manifest, 'base64');
+    assert(
+      verify(null, body, key, Buffer.from(packet.signature, 'base64')),
+      'Invalid Windows update signature',
+    );
+    const manifest = JSON.parse(body);
+    assert.equal(
+      manifest.publicationSha256,
+      sha256(publication),
+      'Release notes differ from the signed delivery',
+    );
+    assert(manifest.revision === info.revision && manifest.release.build.version === info.version);
+    assert(manifest.release.protocol === 1 && manifest.release.fromGithub === true);
+    const { bytes, sha256: expected } = manifest.archive;
+    assert(
+      Number.isSafeInteger(bytes) &&
+        bytes > 0 &&
+        bytes <= 200 * 1024 * 1024 &&
+        /^[0-9a-f]{64}$/.test(expected),
+    );
+    const checksumName = name + '.sha256';
+    const sum = readFile(input, checksumName, 200);
+    assert.equal(sum.toString('ascii').trimEnd(), expected + '  ' + name);
+    expectedFiles.push(manifestName, checksumName);
+    const digest = createHash('sha256');
+    for (let i = 0; i * chunkSize < bytes; i++) {
+      const part = prefix + String(i).padStart(2, '0');
+      expectedFiles.push(part);
+      const chunk = readFile(input, part, chunkSize);
+      assert.equal(chunk.length, Math.min(chunkSize, bytes - i * chunkSize));
+      digest.update(chunk);
+      appendFileSync(join(output, name), chunk);
+    }
+    assert.equal(digest.digest('hex'), expected, 'Archive differs from the signed manifest');
+    writeFileSync(join(output, manifestName), signed);
+    writeFileSync(join(output, checksumName), sum);
+    hashes[name] = expected;
+    hashes[checksumName] = sha256(sum);
+    hashes[manifestName] = sha256(signed);
+    return manifest;
   }
-  assert.equal(digest.digest('hex'), expected, 'Archive differs from the signed manifest');
-  writeFileSync(join(output, envelope), signed);
-  writeFileSync(join(output, checksum), sum);
-  const hashes = {
-    [archive]: expected,
-    [checksum]: sha256(sum),
-    [envelope]: sha256(signed),
-  };
-  // Only signed publication metadata can opt in. Never take a file path from delivery input.
-  if (info.windowsAssetAlias !== undefined) {
+
+  const legacy = unpack(archive, envelope, 'archive-');
+  if (info.windowsAssetAlias !== undefined || info.brandedArchive !== undefined) {
     assert.equal(info.windowsAssetAlias, 'NashQuant', 'Unapproved Windows asset alias');
     const branded = 'NashQuant-windows-x64.zip';
     const brandedEnvelope = 'NashQuant-windows-x64.json';
-    const brandedSum = Buffer.from(expected + '  ' + branded + '\n');
-    copyFileSync(join(output, archive), join(output, branded));
-    writeFileSync(join(output, brandedEnvelope), signed);
-    writeFileSync(join(output, branded + '.sha256'), brandedSum);
-    hashes[branded] = expected;
-    hashes[brandedEnvelope] = sha256(signed);
-    hashes[branded + '.sha256'] = sha256(brandedSum);
+    if (info.brandedArchive !== undefined) {
+      // Only the archive may differ. Both manifests must sign the same executable and build.
+      const current = unpack(branded, brandedEnvelope, 'nashquant-');
+      assert.deepEqual(current.archive, info.brandedArchive, 'Unexpected branded archive');
+      assert.deepEqual({ ...current, archive: legacy.archive }, legacy, 'Mismatched Windows builds');
+    } else {
+      // Deliveries from the transition period used identical archives with two public names.
+      const sum = Buffer.from(hashes[archive] + '  ' + branded + '\n');
+      copyFileSync(join(output, archive), join(output, branded));
+      copyFileSync(join(output, envelope), join(output, brandedEnvelope));
+      writeFileSync(join(output, branded + '.sha256'), sum);
+      hashes[branded] = hashes[archive];
+      hashes[brandedEnvelope] = hashes[envelope];
+      hashes[branded + '.sha256'] = sha256(sum);
+    }
   }
+  assert.deepEqual(readdirSync(input).sort(), expectedFiles.sort(), 'Unexpected delivery files');
   return { ...info, hashes };
 }
 
@@ -149,9 +157,11 @@ function publish(input, refName, eventSha, payloadSha, repo) {
       isDistributionRepository(repo, process.env.GITHUB_REPOSITORY_ID),
     'Unexpected delivery identity',
   );
+  const namespace = process.env.DELIVERY_NAMESPACE;
+  assert(namespace === 'lynkit' || namespace === 'nashquant', 'Unexpected notes namespace');
   const tag = match[1];
   const base = 'repos/' + repo;
-  const dir = mkdtempSync(join(tmpdir(), 'lynkit-public-'));
+  const dir = mkdtempSync(join(tmpdir(), 'nashquant-public-'));
   try {
     const info = assemble(input, dir, tag);
     const marker = '<!-- lynkit-release ' + info.revision + ' -->';
@@ -272,7 +282,7 @@ function publish(input, refName, eventSha, payloadSha, repo) {
     }
     for (const [ref, expected] of [
       ['heads/' + refName, eventSha],
-      ['notes/lynkit/' + refName, payloadSha],
+      ['notes/' + namespace + '/' + refName, payloadSha],
     ]) {
       const current = api(base + '/git/matching-refs/' + ref).find((r) => r.ref === 'refs/' + ref);
       if (current) {
